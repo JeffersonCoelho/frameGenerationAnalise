@@ -1,123 +1,152 @@
-import React, { useState, useEffect, useRef } from 'react'
+import React, { useState, useEffect, useRef } from 'react';
+import History from './History.jsx';
 
 function App() {
-  const [file, setFile] = useState(null)
-  const [intervalSec, setIntervalSec] = useState(1)
-  const [loading, setLoading] = useState(false)
-  const [images, setImages] = useState([])
-  const [error, setError] = useState('')
-  const [jobId, setJobId] = useState('')
-  const [evaluating, setEvaluating] = useState(false)
-  const [evaluation, setEvaluation] = useState(null)
-  const pollIntervalRef = useRef(null)
-  const timeoutRef = useRef(null)
-  
-  // Limpa intervalos quando o componente desmonta
+  const [file, setFile] = useState(null);
+  const [intervalSec, setIntervalSec] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [images, setImages] = useState([]);
+  const [error, setError] = useState('');
+  const [jobId, setJobId] = useState('');
+  const [evaluating, setEvaluating] = useState(false);
+  const [pollingStatus, setPollingStatus] = useState('');
+  const [evaluation, setEvaluation] = useState(null);
+  const pollIntervalRef = useRef(null);
+  const timeoutRef = useRef(null);
+
   useEffect(() => {
     return () => {
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-      if (timeoutRef.current) clearTimeout(timeoutRef.current)
+      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    };
+  }, []);
+
+  const handleSelectHistory = (historyItem) => {
+    if (historyItem.status === 'completed') {
+      setEvaluation(historyItem);
+      setImages(historyItem.frames || []);
+      setJobId(historyItem.id);
+      setError('');
+      setPollingStatus('');
+      setEvaluating(false);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      setError(`A avaliação ${historyItem.id} não foi concluída (status: ${historyItem.status}).`);
+      setEvaluation(null);
+      setImages([]);
     }
-  }, [])
+  };
 
   const handleSubmit = async (e) => {
-    e.preventDefault()
-    setError('')
-    setImages([])
+    e.preventDefault();
+    setError('');
+    setImages([]);
+    setEvaluation(null);
+    setJobId('');
+    setPollingStatus('');
     if (!file) {
-      setError('Selecione um vídeo')
-      return
+      setError('Selecione um vídeo');
+      return;
     }
-    const form = new FormData()
-    form.append('video', file)
-    form.append('intervalSec', String(intervalSec))
+    const form = new FormData();
+    form.append('video', file);
+    form.append('intervalSec', String(intervalSec));
     try {
-      setLoading(true)
+      setLoading(true);
       const res = await fetch('http://localhost:5000/upload', {
         method: 'POST',
         body: form,
-      })
-      if (!res.ok) throw new Error('Falha ao processar vídeo')
-      const data = await res.json()
-      setImages(data.frames || [])
-      setJobId(data.id || '')
+      });
+      if (!res.ok) throw new Error('Falha ao processar vídeo');
+      const data = await res.json();
+      setImages(data.frames || []);
+      setJobId(data.id || '');
     } catch (err) {
-      setError(err.message)
+      setError(err.message);
     } finally {
-      setLoading(false)
+      setLoading(false);
     }
-  }
+  };
 
   const handleEvaluate = async () => {
-    setError('')
-    setEvaluation(null)
+    setError('');
+    setEvaluation(null);
+    setPollingStatus('');
     if (!jobId) {
-      setError('Nenhum conjunto de frames para avaliar')
-      return
+      setError('Nenhum conjunto de frames para avaliar');
+      return;
     }
     try {
-      setEvaluating(true)
-      
-      // Adiciona na fila
+      setEvaluating(true);
+
       const res = await fetch('http://localhost:5000/evaluate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ id: jobId, maxFrames: 12 }),
-      })
-      
-      if (!res.ok) {
-        const errorData = await res.json().catch(() => ({}))
-        throw new Error(errorData.error || `Erro ${res.status}: Falha ao adicionar avaliação na fila`)
+      });
+
+      if (res.status !== 202) {
+        const errorData = await res.json().catch(() => ({}));
+        throw new Error(errorData.error || `Erro ${res.status}: Falha ao adicionar avaliação na fila`);
       }
-      
-      // Limpa intervalos anteriores se existirem
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-      if (timeoutRef.current) clearTimeout(timeoutRef.current)
-      
-      // Faz polling para verificar o status
+
+      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+
       pollIntervalRef.current = setInterval(async () => {
         try {
-          const statusRes = await fetch(`http://localhost:5000/evaluate/${jobId}`)
+          const statusRes = await fetch(`http://localhost:5000/evaluate/${jobId}`);
           if (!statusRes.ok) {
-            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-            if (timeoutRef.current) clearTimeout(timeoutRef.current)
-            throw new Error('Falha ao verificar status')
+            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+            if (timeoutRef.current) clearTimeout(timeoutRef.current);
+            throw new Error('Falha ao verificar status da avaliação');
           }
-          
-          const statusData = await statusRes.json()
-          
+
+          const statusData = await statusRes.json();
+          setPollingStatus(statusData.status);
+
           if (statusData.status === 'completed') {
-            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-            if (timeoutRef.current) clearTimeout(timeoutRef.current)
-            setEvaluation(statusData.result)
-            setEvaluating(false)
+            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+            if (timeoutRef.current) clearTimeout(timeoutRef.current);
+            setEvaluation(statusData);
+            setEvaluating(false);
           } else if (statusData.status === 'failed') {
-            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-            if (timeoutRef.current) clearTimeout(timeoutRef.current)
-            setError(statusData.error || 'Falha ao avaliar imagens')
-            setEvaluating(false)
+            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+            if (timeoutRef.current) clearTimeout(timeoutRef.current);
+            setError(statusData.error || 'Falha ao avaliar imagens');
+            setEvaluating(false);
           }
-          // Se ainda está pending ou processing, continua o polling
         } catch (err) {
-          if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-          if (timeoutRef.current) clearTimeout(timeoutRef.current)
-          setError(err.message)
-          setEvaluating(false)
+          if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+          if (timeoutRef.current) clearTimeout(timeoutRef.current);
+          setError(err.message);
+          setEvaluating(false);
         }
-      }, 2000) // Verifica a cada 2 segundos
-      
-      // Timeout de segurança (5 minutos)
+      }, 3000);
+
       timeoutRef.current = setTimeout(() => {
-        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current)
-        setError('Timeout: A avaliação está demorando muito. Tente novamente.')
-        setEvaluating(false)
-      }, 5 * 60 * 1000)
-      
+        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+        setError('Timeout: A avaliação está demorando muito. Tente novamente mais tarde.');
+        setEvaluating(false);
+      }, 5 * 60 * 1000);
+
     } catch (err) {
-      setError(err.message)
-      setEvaluating(false)
+      setError(err.message);
+      setEvaluating(false);
     }
-  }
+  };
+
+  const getButtonText = () => {
+    if (!evaluating) return 'Avaliar estado de conservação do veículo';
+    switch (pollingStatus) {
+      case 'pending':
+        return 'Aguardando na fila...';
+      case 'processing':
+        return 'Processando avaliação...';
+      default:
+        return 'Iniciando avaliação...';
+    }
+  };
 
   return (
     <div className="min-h-full">
@@ -148,9 +177,9 @@ function App() {
             disabled={loading}
             className="inline-flex items-center rounded bg-indigo-600 px-4 py-2 text-white hover:bg-indigo-700 disabled:opacity-50"
           >
-            {loading ? 'Processando...' : 'Enviar'}
+            {loading ? 'Extraindo Frames...' : 'Enviar e Extrair Frames'}
           </button>
-          {error && <p className="text-red-600 text-sm">{error}</p>}
+          {error && <p className="text-red-600 text-sm mt-2">{error}</p>}
         </form>
 
         {!!images.length && (
@@ -160,15 +189,13 @@ function App() {
               disabled={evaluating}
               className="inline-flex items-center rounded bg-emerald-600 px-4 py-2 text-white hover:bg-emerald-700 disabled:opacity-50"
             >
-              {evaluating ? 'Avaliando estado de conservação...' : 'Avaliar estado de conservação do veículo'}
+              {getButtonText()}
             </button>
           </div>
         )}
 
-        {/* Layout de duas colunas quando há imagens */}
         {!!images.length && (
           <div className="mt-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
-            {/* Coluna esquerda: Imagens */}
             <div>
               <h2 className="text-lg font-semibold mb-4">Frames Extraídos</h2>
               <div className="grid grid-cols-2 gap-4">
@@ -178,253 +205,154 @@ function App() {
               </div>
             </div>
 
-            {/* Coluna direita: Avaliação */}
             <div className="bg-white rounded shadow min-h-[400px]">
-              {evaluation ? (() => {
-          // Parseia o JSON corretamente, incluindo o campo 'raw' se existir
-          let parsedResult = evaluation.result || evaluation
-          
-          // Se o resultado tem um campo 'raw' (string JSON), tenta parsear
-          if (parsedResult && typeof parsedResult.raw === 'string') {
-            try {
-              const rawParsed = JSON.parse(parsedResult.raw)
-              parsedResult = { ...parsedResult, ...rawParsed }
-              delete parsedResult.raw
-            } catch (e) {
-              // Se não conseguir parsear, mantém como está
-              console.warn('Não foi possível parsear o campo raw:', e)
-            }
-          }
-          
-          const result = parsedResult
-          const evaluationId = evaluation.id || 'N/A'
-          const files = evaluation.files || []
-          
-          return (
-            <div className="p-4">
-              <h2 className="text-xl font-semibold mb-4">Avaliação do Estado de Conservação</h2>
-              
-              {/* Informações Gerais */}
-              <div className="mb-4 p-3 bg-gray-50 rounded text-sm">
-                <p><strong>ID da Avaliação:</strong> {evaluationId}</p>
-                {files.length > 0 && (
-                  <p className="mt-1"><strong>Frames Analisados:</strong> {files.join(', ')}</p>
-                )}
-              </div>
-              
-              {/* Status Legal */}
-              {result.legal_status && (
-                <div className={`mb-4 p-4 rounded-lg border-2 ${
-                  result.legal_status === 'aprovado' ? 'bg-green-50 border-green-500' :
-                  result.legal_status === 'condicionado' ? 'bg-yellow-50 border-yellow-500' :
-                  'bg-red-50 border-red-500'
-                }`}>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="font-bold text-lg">
-                      Status Legal: {result.legal_status.toUpperCase()}
-                    </span>
-                    {result.overall_score !== undefined && (
-                      <span className="text-2xl font-bold">
-                        {result.overall_score}/100
-                      </span>
-                    )}
-                  </div>
-                  {result.legal_status_reason && (
-                    <p className="text-sm mt-2">{result.legal_status_reason}</p>
-                  )}
-                </div>
-              )}
-
-              {/* Estado de Conservação */}
-              {result.conservation_status && (
-                <div className="mb-4 p-3 bg-blue-50 rounded">
-                  <h3 className="font-semibold mb-1">Estado de Conservação Geral</h3>
-                  <p className="text-lg capitalize font-medium">{result.conservation_status}</p>
-                </div>
-              )}
-
-              {/* Scores por Categoria */}
-              {(result.bodywork_score !== undefined || result.paint_score !== undefined || 
-                result.glass_lights_score !== undefined || result.tires_wheels_score !== undefined) && (
-                <div className="mb-4">
-                  <h3 className="font-semibold mb-3">Avaliação por Categoria</h3>
-                  <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-                    {result.bodywork_score !== undefined && (
-                      <div className="bg-gray-50 p-3 rounded border">
-                        <div className="text-xs text-gray-600 mb-1">Carroceria</div>
-                        <div className="text-lg font-semibold">{result.bodywork_score}/100</div>
+              {evaluation ? (
+                (() => {
+                  const result = evaluation.result || {};
+                  const evaluationId = evaluation.id || 'N/A';
+                  return (
+                    <div className="p-4">
+                      <div className="flex justify-between items-center mb-4">
+                        <h2 className="text-xl font-semibold">Laudo da Avaliação</h2>
+                        <a
+                          href={`http://localhost:5000/evaluate/${evaluationId}/pdf`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          download={`laudo-snapAuto-${evaluationId}.pdf`}
+                          className="inline-flex items-center rounded bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-700"
+                        >
+                          Baixar Laudo (PDF)
+                        </a>
                       </div>
-                    )}
-                    {result.paint_score !== undefined && (
-                      <div className="bg-gray-50 p-3 rounded border">
-                        <div className="text-xs text-gray-600 mb-1">Pintura</div>
-                        <div className="text-lg font-semibold">{result.paint_score}/100</div>
+                      <div className="mb-4 p-3 bg-gray-50 rounded text-sm">
+                        <p><strong>ID da Avaliação:</strong> {evaluationId}</p>
                       </div>
-                    )}
-                    {result.glass_lights_score !== undefined && (
-                      <div className="bg-gray-50 p-3 rounded border">
-                        <div className="text-xs text-gray-600 mb-1">Vidros/Faróis</div>
-                        <div className="text-lg font-semibold">{result.glass_lights_score}/100</div>
-                      </div>
-                    )}
-                    {result.tires_wheels_score !== undefined && (
-                      <div className="bg-gray-50 p-3 rounded border">
-                        <div className="text-xs text-gray-600 mb-1">Pneus/Rodas</div>
-                        <div className="text-lg font-semibold">{result.tires_wheels_score}/100</div>
-                      </div>
-                    )}
-                    {result.interior_score !== undefined && result.interior_score !== null && (
-                      <div className="bg-gray-50 p-3 rounded border">
-                        <div className="text-xs text-gray-600 mb-1">Interior</div>
-                        <div className="text-lg font-semibold">{result.interior_score}/100</div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {/* Danos Detectados */}
-              {result.damages_detected && result.damages_detected.length > 0 && (
-                <div className="mb-4 p-4 bg-red-50 rounded border border-red-200">
-                  <h3 className="font-semibold mb-2 text-red-700">Danos Detectados</h3>
-                  <ul className="list-disc list-inside space-y-1 text-sm">
-                    {result.damages_detected.map((damage, i) => (
-                      <li key={i} className="text-red-800">{damage}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Recomendações */}
-              {result.recommendations && result.recommendations.length > 0 && (
-                <div className="mb-4 p-4 bg-blue-50 rounded border border-blue-200">
-                  <h3 className="font-semibold mb-2 text-blue-700">Recomendações</h3>
-                  <ul className="list-disc list-inside space-y-1 text-sm">
-                    {result.recommendations.map((rec, i) => (
-                      <li key={i} className="text-blue-800">{rec}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Melhores Frames */}
-              {result.best_frames && result.best_frames.length > 0 && (
-                <div className="mb-4 p-3 bg-gray-50 rounded">
-                  <h3 className="font-semibold mb-2">Frames Utilizados na Análise</h3>
-                  <ul className="space-y-2 text-sm">
-                    {result.best_frames.map((frame, i) => (
-                      <li key={i} className="bg-white p-2 rounded border">
-                        <span className="font-medium text-gray-700">{frame.filename || `Frame ${i + 1}`}:</span>
-                        <span className="ml-2 text-gray-600">{frame.reason}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-
-              {/* Resumo em Texto */}
-              <div className="mt-6 p-5 bg-gradient-to-r from-gray-50 to-gray-100 rounded-lg border-2 border-gray-200">
-                <h3 className="font-bold text-lg mb-4 text-gray-800 border-b pb-2">Relatório Completo da Avaliação</h3>
-                <div className="space-y-3 text-base text-gray-700 leading-relaxed">
-                  {result.overall_score !== undefined && (
-                    <div className="bg-white p-3 rounded border-l-4 border-blue-500">
-                      <p className="mb-1">
-                        <strong className="text-gray-900">Pontuação Geral:</strong> <span className="text-xl font-bold text-blue-600">{result.overall_score}/100</span>
-                      </p>
+                      {result.legal_status && (
+                        <div className={`mb-4 p-4 rounded-lg border-2 ${
+                          result.legal_status === 'aprovado' ? 'bg-green-50 border-green-500' :
+                          result.legal_status === 'condicionado' ? 'bg-yellow-50 border-yellow-500' :
+                          'bg-red-50 border-red-500'
+                        }`}>
+                          <div className="flex items-center justify-between mb-2">
+                            <span className="font-bold text-lg">
+                              Status Legal: {result.legal_status.toUpperCase()}
+                            </span>
+                            {result.overall_score !== undefined && (
+                              <span className="text-2xl font-bold">
+                                {result.overall_score}/100
+                              </span>
+                            )}
+                          </div>
+                          {result.legal_status_reason && (
+                            <p className="text-sm mt-2">{result.legal_status_reason}</p>
+                          )}
+                        </div>
+                      )}
                       {result.conservation_status && (
-                        <p className="text-sm text-gray-600">
-                          Estado de conservação: <span className="capitalize font-medium">{result.conservation_status}</span>
-                        </p>
+                        <div className="mb-4 p-3 bg-blue-50 rounded">
+                          <h3 className="font-semibold mb-1">Estado de Conservação Geral</h3>
+                          <p className="text-lg capitalize font-medium">{result.conservation_status}</p>
+                        </div>
+                      )}
+                      {(result.bodywork_score !== undefined || result.paint_score !== undefined || 
+                        result.glass_lights_score !== undefined || result.tires_wheels_score !== undefined) && (
+                        <div className="mb-4">
+                          <h3 className="font-semibold mb-3">Avaliação por Categoria</h3>
+                          <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                            {result.bodywork_score !== undefined && (
+                              <div className="bg-gray-50 p-3 rounded border">
+                                <div className="text-xs text-gray-600 mb-1">Carroceria</div>
+                                <div className="text-lg font-semibold">{result.bodywork_score}/100</div>
+                              </div>
+                            )}
+                            {result.paint_score !== undefined && (
+                              <div className="bg-gray-50 p-3 rounded border">
+                                <div className="text-xs text-gray-600 mb-1">Pintura</div>
+                                <div className="text-lg font-semibold">{result.paint_score}/100</div>
+                              </div>
+                            )}
+                            {result.glass_lights_score !== undefined && (
+                              <div className="bg-gray-50 p-3 rounded border">
+                                <div className="text-xs text-gray-600 mb-1">Vidros/Faróis</div>
+                                <div className="text-lg font-semibold">{result.glass_lights_score}/100</div>
+                              </div>
+                            )}
+                            {result.tires_wheels_score !== undefined && (
+                              <div className="bg-gray-50 p-3 rounded border">
+                                <div className="text-xs text-gray-600 mb-1">Pneus/Rodas</div>
+                                <div className="text-lg font-semibold">{result.tires_wheels_score}/100</div>
+                              </div>
+                            )}
+                            {result.interior_score !== undefined && result.interior_score !== null && (
+                              <div className="bg-gray-50 p-3 rounded border">
+                                <div className="text-xs text-gray-600 mb-1">Interior</div>
+                                <div className="text-lg font-semibold">{result.interior_score}/100</div>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                      {result.damages_detected && result.damages_detected.length > 0 && (
+                        <div className="mb-4 p-4 bg-red-50 rounded border border-red-200">
+                          <h3 className="font-semibold mb-2 text-red-700">Danos Detectados</h3>
+                          <ul className="list-disc list-inside space-y-1 text-sm">
+                            {result.damages_detected.map((damage, i) => (
+                              <li key={i} className="text-red-800">{damage}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {result.recommendations && result.recommendations.length > 0 && (
+                        <div className="mb-4 p-4 bg-blue-50 rounded border border-blue-200">
+                          <h3 className="font-semibold mb-2 text-blue-700">Recomendações</h3>
+                          <ul className="list-disc list-inside space-y-1 text-sm">
+                            {result.recommendations.map((rec, i) => (
+                              <li key={i} className="text-blue-800">{rec}</li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
+                      {result.best_frames && result.best_frames.length > 0 && (
+                        <div className="p-3 bg-gray-50 rounded">
+                          <h3 className="font-semibold mb-2">Frames Utilizados na Análise</h3>
+                          <ul className="space-y-2 text-sm">
+                            {result.best_frames.map((frame, i) => (
+                              <li key={i} className="bg-white p-2 rounded border">
+                                <span className="font-medium text-gray-700">{frame.filename || `Frame ${i + 1}`}:</span>
+                                <span className="ml-2 text-gray-600">{frame.reason}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
                       )}
                     </div>
-                  )}
-                  
-                  {result.legal_status && (
-                    <div className="bg-white p-3 rounded border-l-4 border-green-500">
-                      <p className="mb-1">
-                        <strong className="text-gray-900">Status Legal:</strong> <span className="uppercase font-bold text-green-600">{result.legal_status}</span>
-                      </p>
-                      {result.legal_status_reason && (
-                        <p className="text-sm text-gray-600 mt-1">{result.legal_status_reason}</p>
-                      )}
+                  );
+                })()
+              ) : (
+                <div className="p-6 text-center text-gray-500">
+                  {evaluating ? (
+                    <div>
+                      <p className="text-lg mb-2">{getButtonText()}</p>
+                      <div className="mt-4 animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600 mx-auto"></div>
                     </div>
-                  )}
-                  
-                  {(result.bodywork_score !== undefined || result.paint_score !== undefined || 
-                    result.glass_lights_score !== undefined || result.tires_wheels_score !== undefined || 
-                    result.interior_score !== undefined) && (
-                    <div className="bg-white p-3 rounded border-l-4 border-purple-500">
-                      <p className="mb-2"><strong className="text-gray-900">Avaliação Detalhada por Componente:</strong></p>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-sm">
-                        {result.bodywork_score !== undefined && (
-                          <p>• <strong>Carroceria:</strong> {result.bodywork_score}/100</p>
-                        )}
-                        {result.paint_score !== undefined && (
-                          <p>• <strong>Pintura:</strong> {result.paint_score}/100</p>
-                        )}
-                        {result.glass_lights_score !== undefined && (
-                          <p>• <strong>Vidros e Faróis:</strong> {result.glass_lights_score}/100</p>
-                        )}
-                        {result.tires_wheels_score !== undefined && (
-                          <p>• <strong>Pneus e Rodas:</strong> {result.tires_wheels_score}/100</p>
-                        )}
-                        {result.interior_score !== undefined && result.interior_score !== null && (
-                          <p>• <strong>Interior:</strong> {result.interior_score}/100</p>
-                        )}
-                      </div>
-                    </div>
-                  )}
-                  
-                  {result.damages_detected && result.damages_detected.length > 0 && (
-                    <div className="bg-white p-3 rounded border-l-4 border-red-500">
-                      <p className="mb-2"><strong className="text-gray-900">Danos Identificados:</strong></p>
-                      <ul className="list-disc list-inside space-y-1 text-sm">
-                        {result.damages_detected.map((damage, i) => (
-                          <li key={i} className="text-red-700">{damage}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  
-                  {result.recommendations && result.recommendations.length > 0 && (
-                    <div className="bg-white p-3 rounded border-l-4 border-blue-500">
-                      <p className="mb-2"><strong className="text-gray-900">Recomendações:</strong></p>
-                      <ul className="list-disc list-inside space-y-1 text-sm">
-                        {result.recommendations.map((rec, i) => (
-                          <li key={i} className="text-blue-700">{rec}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  
-                  {result.best_frames && result.best_frames.length > 0 && (
-                    <div className="bg-white p-3 rounded border-l-4 border-gray-400">
-                      <p className="mb-2"><strong className="text-gray-900">Frames Utilizados na Análise:</strong></p>
-                      <ul className="space-y-1 text-sm">
-                        {result.best_frames.map((frame, i) => (
-                          <li key={i} className="text-gray-600">
-                            • <strong>{frame.filename || `Frame ${i + 1}`}:</strong> {frame.reason}
-                          </li>
-                        ))}
-                      </ul>
+                  ) : (
+                    <div>
+                      <p className="text-lg mb-2">Avaliação do Estado de Conservação</p>
+                      <p className="text-sm">Os resultados da avaliação aparecerão aqui.</p>
                     </div>
                   )}
                 </div>
-              </div>
-            </div>
-          )
-        })() : (
-          <div className="p-6 text-center text-gray-500">
-            <p className="text-lg mb-2">Avaliação do Estado de Conservação</p>
-            <p className="text-sm">Clique no botão acima para avaliar o veículo</p>
-          </div>
-        )}
+              )}
             </div>
           </div>
         )}
       </div>
+
+      <div className="max-w-7xl mx-auto p-6 mt-8">
+        <History onSelect={handleSelectHistory} />
+      </div>
     </div>
-  )
+  );
 }
 
-export default App
+export default App;

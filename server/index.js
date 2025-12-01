@@ -9,9 +9,19 @@ import ffmpegPath from 'ffmpeg-static'
 import ffmpeg from 'fluent-ffmpeg'
 import { v4 as uuidv4 } from 'uuid'
 import OpenAI from 'openai'
+import { Low } from 'lowdb'
+import { JSONFile } from 'lowdb/node'
+import { generateEvaluationPdf } from './pdfGenerator.js'
 
 const __filename = fileURLToPath(import.meta.url)
 const __dirname = path.dirname(__filename)
+
+// ==================== DATABASE SETUP ====================
+const dbFile = path.join(__dirname, 'db.json')
+const adapter = new JSONFile(dbFile)
+const db = new Low(adapter, { evaluations: [] })
+await db.read()
+// =======================================================
 
 ffmpeg.setFfmpegPath(ffmpegPath)
 
@@ -32,18 +42,14 @@ class RateLimiter {
 
   canMakeRequest() {
     const now = Date.now()
-    // Remove requisições antigas (fora da janela)
     this.requests = this.requests.filter((time) => now - time < this.windowMs)
-    
     if (this.requests.length < this.maxRequests) {
       this.requests.push(now)
       return { allowed: true, waitTime: 0 }
     }
-    
-    // Calcula quanto tempo esperar até a próxima requisição
     const oldestRequest = this.requests[0]
     const waitTime = this.windowMs - (now - oldestRequest)
-    return { allowed: false, waitTime: Math.ceil(waitTime / 1000) } // retorna em segundos
+    return { allowed: false, waitTime: Math.ceil(waitTime / 1000) }
   }
 
   async waitIfNeeded() {
@@ -59,8 +65,8 @@ const rateLimiter = new RateLimiter(RATE_LIMIT_REQUESTS_PER_MINUTE, RATE_LIMIT_W
 
 // ==================== RETRY COM BACKOFF ====================
 const MAX_RETRIES = 3
-const INITIAL_BACKOFF_MS = 1000 // 1 segundo
-const MAX_BACKOFF_MS = 30000 // 30 segundos
+const INITIAL_BACKOFF_MS = 1000
+const MAX_BACKOFF_MS = 30000
 
 async function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -73,19 +79,11 @@ async function retryWithBackoff(fn, retries = MAX_RETRIES) {
       return await fn()
     } catch (error) {
       lastError = error
-      
-      // Se é erro de rate limit, espera mais tempo
       const isRateLimit = error.status === 429 || error.message?.includes('rate limit')
-      
       if (attempt < retries) {
-        // Backoff exponencial com jitter
-        const baseDelay = Math.min(
-          INITIAL_BACKOFF_MS * Math.pow(2, attempt),
-          MAX_BACKOFF_MS
-        )
-        const jitter = Math.random() * 0.3 * baseDelay // até 30% de variação
+        const baseDelay = Math.min(INITIAL_BACKOFF_MS * Math.pow(2, attempt), MAX_BACKOFF_MS)
+        const jitter = Math.random() * 0.3 * baseDelay
         const delay = isRateLimit ? baseDelay * 2 : baseDelay + jitter
-        
         console.log(`Tentativa ${attempt + 1} falhou. Tentando novamente em ${Math.round(delay)}ms...`)
         await sleep(delay)
       }
@@ -96,55 +94,96 @@ async function retryWithBackoff(fn, retries = MAX_RETRIES) {
 
 // ==================== FILA DE PROCESSAMENTO ====================
 class EvaluationQueue {
-  constructor() {
+  constructor(database) {
+    this.db = database
     this.queue = []
     this.processing = false
-    this.results = new Map() // jobId -> { status, result, error }
   }
 
-  async add(jobId, taskFn) {
+  async add(jobId, taskFn, frames) {
+    await this.db.read()
+    const existing = this.db.data.evaluations.find((e) => e.id === jobId)
+
+    if (existing && existing.status !== 'failed') {
+      console.warn(`Job ${jobId} já existe com status ${existing.status}. Não será adicionado novamente.`)
+      return
+    }
+
+    if (existing && existing.status === 'failed') {
+      existing.status = 'pending'
+      existing.createdAt = new Date().toISOString()
+      delete existing.result
+      delete existing.error
+    } else {
+      this.db.data.evaluations.push({
+        id: jobId,
+        frames,
+        status: 'pending',
+        createdAt: new Date().toISOString(),
+      })
+    }
+
+    await this.db.write()
+
     return new Promise((resolve, reject) => {
       this.queue.push({ jobId, taskFn, resolve, reject })
-      this.results.set(jobId, { status: 'pending' })
       this.processQueue()
     })
   }
 
   async processQueue() {
     if (this.processing || this.queue.length === 0) return
-    
+
     this.processing = true
-    
+
     while (this.queue.length > 0) {
       const { jobId, taskFn, resolve, reject } = this.queue.shift()
-      
+      let evaluation
+
       try {
-        // Aguarda rate limiter antes de processar
+        await this.db.read()
+        evaluation = this.db.data.evaluations.find((e) => e.id === jobId)
+        if (!evaluation) throw new Error('Avaliação não encontrada no DB durante o processamento.')
+
         await rateLimiter.waitIfNeeded()
-        
-        this.results.set(jobId, { status: 'processing' })
+
+        evaluation.status = 'processing'
+        await this.db.write()
         console.log(`Processando avaliação: ${jobId}`)
-        
+
         const result = await retryWithBackoff(taskFn)
-        
-        this.results.set(jobId, { status: 'completed', result })
+
+        await this.db.read()
+        evaluation = this.db.data.evaluations.find((e) => e.id === jobId)
+        evaluation.status = 'completed'
+        evaluation.result = result.result
+        evaluation.completedAt = new Date().toISOString()
+        await this.db.write()
+
         resolve(result)
       } catch (error) {
         console.error(`Erro ao processar ${jobId}:`, error)
-        this.results.set(jobId, { status: 'failed', error: error.message })
+        await this.db.read()
+        evaluation = this.db.data.evaluations.find((e) => e.id === jobId)
+        if (evaluation) {
+          evaluation.status = 'failed'
+          evaluation.error = error.message
+          await this.db.write()
+        }
         reject(error)
       }
     }
-    
+
     this.processing = false
   }
 
-  getStatus(jobId) {
-    return this.results.get(jobId) || { status: 'not_found' }
+  async getStatus(jobId) {
+    await this.db.read()
+    return this.db.data.evaluations.find((e) => e.id === jobId) || { status: 'not_found' }
   }
 }
 
-const evaluationQueue = new EvaluationQueue()
+const evaluationQueue = new EvaluationQueue(db)
 
 const uploadsDir = path.join(__dirname, 'uploads')
 const framesDir = path.join(__dirname, 'frames')
@@ -180,10 +219,7 @@ app.post('/upload', upload.single('video'), async (req, res) => {
         .run()
     })
 
-    const files = fs
-      .readdirSync(outDir)
-      .filter((f) => /\.jpg$/i.test(f))
-      .sort()
+    const files = fs.readdirSync(outDir).filter((f) => /\.jpg$/i.test(f)).sort()
     const baseUrl = `${req.protocol}://${req.get('host')}`
     const frames = files.map((f) => `${baseUrl}/frames/${id}/${f}`)
     res.json({ id, frames })
@@ -200,11 +236,7 @@ async function executeEvaluation(id, maxFrames) {
   const outDir = path.join(framesDir, id)
   if (!fs.existsSync(outDir)) throw new Error('frames não encontrados')
 
-  const files = fs
-    .readdirSync(outDir)
-    .filter((f) => /\.jpg$/i.test(f))
-    .sort()
-    .slice(0, Math.max(1, Number(maxFrames)))
+  const files = fs.readdirSync(outDir).filter((f) => /\.jpg$/i.test(f)).sort().slice(0, Math.max(1, Number(maxFrames)))
 
   const images = files.map((f) => {
     const p = path.join(outDir, f)
@@ -269,21 +301,15 @@ async function executeEvaluation(id, maxFrames) {
   const raw = completion.choices?.[0]?.message?.content || ''
   let parsed
   try {
-    // Tenta parsear o JSON diretamente
     parsed = JSON.parse(raw)
-    
-    // Se o resultado parseado ainda contém um campo 'raw', tenta parsear novamente
     if (parsed.raw && typeof parsed.raw === 'string') {
       try {
         const nestedParsed = JSON.parse(parsed.raw)
         parsed = { ...parsed, ...nestedParsed }
         delete parsed.raw
-      } catch (_) {
-        // Mantém o raw se não conseguir parsear
-      }
+      } catch (_) {}
     }
   } catch (parseError) {
-    // Se falhar, tenta extrair JSON de dentro de markdown code blocks
     const jsonMatch = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/) || raw.match(/\{[\s\S]*\}/)
     if (jsonMatch) {
       try {
@@ -305,21 +331,22 @@ app.post('/evaluate', async (req, res) => {
     const { id, maxFrames = 12 } = req.body || {}
     if (!id) return res.status(400).json({ error: 'id ausente' })
 
-    // Adiciona na fila e retorna imediatamente
-    evaluationQueue
-      .add(id, () => executeEvaluation(id, maxFrames))
-      .then((result) => {
-        // Resultado será armazenado na fila e pode ser consultado via GET
-        console.log(`Avaliação ${id} concluída com sucesso`)
-      })
-      .catch((error) => {
-        console.error(`Avaliação ${id} falhou:`, error)
-      })
+    const outDir = path.join(framesDir, id)
+    if (!fs.existsSync(outDir)) {
+      return res.status(404).json({ error: 'Frames para o ID fornecido não encontrados.' })
+    }
 
-    res.json({ 
+    const files = fs.readdirSync(outDir).filter((f) => /\.jpg$/i.test(f)).sort()
+    const baseUrl = `${req.protocol}://${req.get('host')}`
+    const frames = files.map((f) => `${baseUrl}/frames/${id}/${f}`)
+
+    evaluationQueue.add(id, () => executeEvaluation(id, maxFrames), frames).catch((error) => {
+      // O erro já é logado dentro da fila, o cliente não precisa saber
+    })
+
+    res.status(202).json({ 
       message: 'Avaliação adicionada à fila',
       jobId: id,
-      status: 'pending'
     })
   } catch (e) {
     console.error('Erro ao adicionar avaliação na fila:', e)
@@ -331,36 +358,55 @@ app.post('/evaluate', async (req, res) => {
 app.get('/evaluate/:id', async (req, res) => {
   try {
     const { id } = req.params
-    const status = evaluationQueue.getStatus(id)
+    const evaluation = await evaluationQueue.getStatus(id)
     
-    if (status.status === 'not_found') {
+    if (evaluation.status === 'not_found') {
       return res.status(404).json({ error: 'Avaliação não encontrada' })
     }
     
-    if (status.status === 'completed') {
-      return res.json({ 
-        status: 'completed',
-        result: status.result 
-      })
-    }
-    
-    if (status.status === 'failed') {
-      return res.status(500).json({ 
-        status: 'failed',
-        error: status.error 
-      })
-    }
-    
-    // pending ou processing
-    res.json({ 
-      status: status.status,
-      message: status.status === 'processing' ? 'Processando avaliação...' : 'Aguardando na fila...'
-    })
+    res.json(evaluation)
   } catch (e) {
     console.error('Erro ao verificar status:', e)
     res.status(500).json({ error: 'Falha ao verificar status' })
   }
 })
+
+// Endpoint para listar todas as avaliações
+app.get('/evaluations', async (req, res) => {
+  try {
+    await db.read()
+    const evaluations = db.data.evaluations.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+    res.json(evaluations);
+  } catch (e) {
+    console.error('Erro ao listar avaliações:', e);
+    res.status(500).json({ error: 'Falha ao listar avaliações' });
+  }
+});
+
+// Endpoint para download do PDF
+app.get('/evaluate/:id/pdf', async (req, res) => {
+  try {
+    const { id } = req.params;
+    const evaluation = await evaluationQueue.getStatus(id);
+
+    if (evaluation.status === 'not_found') {
+      return res.status(404).json({ error: 'Avaliação não encontrada' });
+    }
+
+    if (evaluation.status !== 'completed') {
+      return res.status(422).json({ error: 'A avaliação ainda não foi concluída.' });
+    }
+
+    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Disposition', `attachment; filename="laudo-${id}.pdf"`);
+
+    generateEvaluationPdf(evaluation, res);
+
+  } catch (e) {
+    console.error('Erro ao gerar PDF:', e);
+    res.status(500).json({ error: 'Falha ao gerar o laudo em PDF' });
+  }
+});
 
 const port = Number(process.env.PORT || 5000)
 app.listen(port, () => {})

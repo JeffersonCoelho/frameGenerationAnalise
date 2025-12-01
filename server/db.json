@@ -1,0 +1,24 @@
+{
+  "evaluations": [
+    {
+      "id": "cf7f94e3-592a-443c-939a-1620f832dd7c",
+      "frames": [
+        "http://localhost:5000/frames/cf7f94e3-592a-443c-939a-1620f832dd7c/frame-0001.jpg",
+        "http://localhost:5000/frames/cf7f94e3-592a-443c-939a-1620f832dd7c/frame-0002.jpg"
+      ],
+      "status": "failed",
+      "createdAt": "2025-12-01T13:54:59.442Z",
+      "error": "OPENAI_API_KEY ausente"
+    },
+    {
+      "id": "b7566e1e-635c-42fa-944b-e7541c20b43f",
+      "frames": [
+        "http://localhost:5000/frames/b7566e1e-635c-42fa-944b-e7541c20b43f/frame-0001.jpg",
+        "http://localhost:5000/frames/b7566e1e-635c-42fa-944b-e7541c20b43f/frame-0002.jpg"
+      ],
+      "status": "failed",
+      "createdAt": "2025-12-01T14:30:44.101Z",
+      "error": "429 You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors."
+    }
+  ]
+}
