@@ -4,14 +4,21 @@ Arquitetura
 - server (Node + Express + Multer + FFmpeg): recebe o vídeo, extrai frames e expõe as imagens via HTTP.
 Como Rodar
 
-- Backend:
-  - cd server
-  - npm install
-  - npm start (sobe em http://localhost:5000 )
-- Frontend:
-  - cd client
-  - npm install
-  - npm run dev (acessa http://localhost:5173 )
+Para rodar o projeto completo (frontend e backend), siga estes passos na raiz do projeto:
+
+1.  **Instale as dependências da raiz do projeto:** (Isso instalará o `concurrently`)
+    ```bash
+    npm install
+    ```
+2.  **Instale as dependências do cliente e do servidor:**
+    ```bash
+    npm run install-all
+    ```
+3.  **Inicie a aplicação (servidor e cliente):**
+    ```bash
+    npm start
+    ```
+
 - Uso:
   - Abra o frontend, selecione um arquivo de vídeo e defina o “Intervalo (segundos)”.
   - Envie; o backend extrai os frames e retorna uma lista de URLs, que o frontend exibe como imagens.
