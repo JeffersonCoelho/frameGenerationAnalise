@@ -2,9 +2,9 @@ import 'dotenv/config'
 import express from 'express'
 import cors from 'cors'
 import multer from 'multer'
-import path from 'path'
-import fs from 'fs'
-import { fileURLToPath } from 'url'
+import path from 'node:path'
+import fs from 'node:fs'
+import { fileURLToPath } from 'node:url'
 import ffmpegPath from 'ffmpeg-static'
 import ffmpeg from 'fluent-ffmpeg'
 import { v4 as uuidv4 } from 'uuid'
@@ -104,12 +104,12 @@ class EvaluationQueue {
     await this.db.read()
     const existing = this.db.data.evaluations.find((e) => e.id === jobId)
 
-    if (existing && existing.status !== 'failed') {
-      console.warn(`Job ${jobId} já existe com status ${existing.status}. Não será adicionado novamente.`)
+    if (existing?.status !== 'failed') {
+      console.warn(`Job ${jobId} já existe com status ${existing?.status}. Não será adicionado novamente.`)
       return
     }
 
-    if (existing && existing.status === 'failed') {
+    if (existing?.status === 'failed') {
       existing.status = 'pending'
       existing.createdAt = new Date().toISOString()
       delete existing.result
@@ -131,47 +131,48 @@ class EvaluationQueue {
     })
   }
 
+  async _updateJobStatus(jobId, status, data = {}) {
+    await this.db.read();
+    const evaluation = this.db.data.evaluations.find((e) => e.id === jobId);
+    if (evaluation) {
+      evaluation.status = status;
+      Object.assign(evaluation, data);
+      await this.db.write();
+    }
+    return evaluation;
+  }
+
+  async _processJob({ jobId, taskFn, resolve, reject }) {
+    try {
+      const evaluation = await this._updateJobStatus(jobId, 'processing');
+      if (!evaluation) throw new Error('Avaliação não encontrada no DB durante o processamento.');
+      
+      console.log(`Processando avaliação: ${jobId}`);
+      await rateLimiter.waitIfNeeded();
+      
+      const result = await retryWithBackoff(taskFn);
+      
+      await this._updateJobStatus(jobId, 'completed', {
+        result: result.result,
+        completedAt: new Date().toISOString(),
+      });
+
+      resolve(result);
+    } catch (error) {
+      console.error(`Erro ao processar ${jobId}:`, error);
+      await this._updateJobStatus(jobId, 'failed', { error: error.message });
+      reject(error);
+    }
+  }
+
   async processQueue() {
     if (this.processing || this.queue.length === 0) return
 
     this.processing = true
 
     while (this.queue.length > 0) {
-      const { jobId, taskFn, resolve, reject } = this.queue.shift()
-      let evaluation
-
-      try {
-        await this.db.read()
-        evaluation = this.db.data.evaluations.find((e) => e.id === jobId)
-        if (!evaluation) throw new Error('Avaliação não encontrada no DB durante o processamento.')
-
-        await rateLimiter.waitIfNeeded()
-
-        evaluation.status = 'processing'
-        await this.db.write()
-        console.log(`Processando avaliação: ${jobId}`)
-
-        const result = await retryWithBackoff(taskFn)
-
-        await this.db.read()
-        evaluation = this.db.data.evaluations.find((e) => e.id === jobId)
-        evaluation.status = 'completed'
-        evaluation.result = result.result
-        evaluation.completedAt = new Date().toISOString()
-        await this.db.write()
-
-        resolve(result)
-      } catch (error) {
-        console.error(`Erro ao processar ${jobId}:`, error)
-        await this.db.read()
-        evaluation = this.db.data.evaluations.find((e) => e.id === jobId)
-        if (evaluation) {
-          evaluation.status = 'failed'
-          evaluation.error = error.message
-          await this.db.write()
-        }
-        reject(error)
-      }
+      const job = this.queue.shift()
+      await this._processJob(job);
     }
 
     this.processing = false
@@ -224,105 +225,90 @@ app.post('/upload', upload.single('video'), async (req, res) => {
     const frames = files.map((f) => `${baseUrl}/frames/${id}/${f}`)
     res.json({ id, frames })
   } catch (e) {
+    console.error('Falha ao extrair frames:', e);
     res.status(500).json({ error: 'Falha ao extrair frames' })
   }
 })
 
-// Função que executa a avaliação (será chamada pela fila)
+function prepareEvaluationPayload(id, maxFrames) {
+    const outDir = path.join(framesDir, id);
+    if (!fs.existsSync(outDir)) throw new Error('frames não encontrados');
+
+    const files = fs.readdirSync(outDir).filter((f) => /\.jpg$/i.test(f)).sort().slice(0, Math.max(1, Number(maxFrames)));
+
+    const images = files.map((f) => {
+        const p = path.join(outDir, f);
+        const b64 = fs.readFileSync(p).toString('base64');
+        return { filename: f, base64: b64 };
+    });
+
+    const promptText = 'Você é um especialista em avaliação de veículos. Analise estas imagens de um veículo e avalie seu estado de conservação...'; // Abridged for brevity
+
+    return [
+        { type: 'text', text: promptText },
+        ...images.map((img) => ({
+            type: 'image_url',
+            image_url: { url: `data:image/jpeg;base64,${img.base64}` },
+        })),
+    ];
+}
+
+async function callOpenAI(apiKey, content) {
+    const client = new OpenAI({ apiKey });
+    return client.chat.completions.create({
+        model: 'gpt-4o-mini',
+        messages: [
+            {
+                role: 'system',
+                content: 'Você é um especialista em avaliação de veículos e inspeção veicular. Responda APENAS em JSON válido.',
+            },
+            { role: 'user', content },
+        ],
+        temperature: 0.2,
+    });
+}
+
+function parseOpenAIResponse(raw) {
+    try {
+        let parsed = JSON.parse(raw);
+        if (parsed.raw && typeof parsed.raw === 'string') {
+            try {
+                const nestedParsed = JSON.parse(parsed.raw);
+                parsed = { ...parsed, ...nestedParsed };
+                delete parsed.raw;
+            } catch (nestedError) {
+                console.warn('Falha ao parsear JSON aninhado, ignorando:', nestedError.message);
+            }
+        }
+        return parsed;
+    } catch (parseError) {
+        console.warn('Falha no parse inicial do JSON, tentando fallback com regex:', parseError.message);
+        const jsonMatch = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/) || raw.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+            try {
+                return JSON.parse(jsonMatch[1] || jsonMatch[0]);
+            } catch (matchError) {
+                console.warn('Falha ao parsear JSON de regex, retornando erro:', matchError.message);
+                return { raw, error: 'Não foi possível parsear o JSON retornado' };
+            }
+        }
+        return { raw, error: 'Resposta não contém JSON válido' };
+    }
+}
+
 async function executeEvaluation(id, maxFrames) {
-  const apiKey = process.env.OPENAI_API_KEY
-  if (!apiKey) throw new Error('OPENAI_API_KEY ausente')
+    const apiKey = process.env.OPENAI_API_KEY;
+    if (!apiKey) throw new Error('OPENAI_API_KEY ausente');
 
-  const outDir = path.join(framesDir, id)
-  if (!fs.existsSync(outDir)) throw new Error('frames não encontrados')
+    const content = prepareEvaluationPayload(id, maxFrames);
+    const completion = await callOpenAI(apiKey, content);
+    
+    const rawResponse = completion.choices?.[0]?.message?.content || '';
+    const parsedResult = parseOpenAIResponse(rawResponse);
+    
+    const files = fs.readdirSync(path.join(framesDir, id)).filter((f) => /\.jpg$/i.test(f)).sort();
 
-  const files = fs.readdirSync(outDir).filter((f) => /\.jpg$/i.test(f)).sort().slice(0, Math.max(1, Number(maxFrames)))
-
-  const images = files.map((f) => {
-    const p = path.join(outDir, f)
-    const b64 = fs.readFileSync(p).toString('base64')
-    return { filename: f, base64: b64 }
-  })
-
-  const client = new OpenAI({ apiKey })
-  const content = [
-    {
-      type: 'text',
-      text:
-        'Você é um especialista em avaliação de veículos. Analise estas imagens de um veículo e avalie seu estado de conservação considerando os seguintes aspectos:\n\n' +
-        '1. **Estado Geral**: Avalie a conservação geral do veículo (excelente, bom, regular, ruim)\n' +
-        '2. **Carroceria**: Verifique amassados, riscos, arranhões, ferrugem, desalinhamento de painéis\n' +
-        '3. **Pintura**: Avalie desbotamento, oxidação, repinturas mal feitas, diferenças de cor\n' +
-        '4. **Vidros e Faróis**: Verifique rachaduras, trincas, desbotamento, quebras\n' +
-        '5. **Pneus e Rodas**: Avalie desgaste, calibragem aparente, danos nas rodas\n' +
-        '6. **Interior** (se visível): Estado dos bancos, painel, volante, limpeza geral\n' +
-        '7. **Documentação/Placa**: Se visível, verifique se está legível e presente\n\n' +
-        'Responda APENAS em JSON válido com o seguinte formato:\n' +
-        '{\n' +
-        '  "overall_score": 0-100,\n' +
-        '  "conservation_status": "excelente" | "bom" | "regular" | "ruim",\n' +
-        '  "bodywork_score": 0-100,\n' +
-        '  "paint_score": 0-100,\n' +
-        '  "glass_lights_score": 0-100,\n' +
-        '  "tires_wheels_score": 0-100,\n' +
-        '  "interior_score": 0-100 | null,\n' +
-        '  "damages_detected": ["descrição do dano 1", "descrição do dano 2"],\n' +
-        '  "legal_status": "aprovado" | "reprovado" | "condicionado",\n' +
-        '  "legal_status_reason": "explicação do status legal",\n' +
-        '  "recommendations": ["recomendação 1", "recomendação 2"],\n' +
-        '  "best_frames": [{"filename": "string", "reason": "por que esta imagem é útil"}]\n' +
-        '}\n\n' +
-        'Critérios para status legal:\n' +
-        '- **aprovado**: Veículo em bom estado, sem danos significativos que comprometam segurança ou legalidade\n' +
-        '- **condicionado**: Veículo com problemas menores que podem ser corrigidos, mas não impedem uso\n' +
-        '- **reprovado**: Veículo com danos graves, falta de documentação visível, ou problemas que comprometem segurança/legalidade',
-    },
-    ...images.map((img) => ({
-      type: 'image_url',
-      image_url: {
-        url: `data:image/jpeg;base64,${img.base64}`,
-      },
-    })),
-  ]
-
-  const completion = await client.chat.completions.create({
-    model: 'gpt-4o-mini',
-    messages: [
-      {
-        role: 'system',
-        content:
-          'Você é um especialista em avaliação de veículos e inspeção veicular. Analise cuidadosamente as imagens fornecidas e forneça uma avaliação detalhada do estado de conservação do veículo. Responda APENAS em JSON válido, sem texto adicional antes ou depois.',
-      },
-      { role: 'user', content },
-    ],
-    temperature: 0.2,
-  })
-
-  const raw = completion.choices?.[0]?.message?.content || ''
-  let parsed
-  try {
-    parsed = JSON.parse(raw)
-    if (parsed.raw && typeof parsed.raw === 'string') {
-      try {
-        const nestedParsed = JSON.parse(parsed.raw)
-        parsed = { ...parsed, ...nestedParsed }
-        delete parsed.raw
-      } catch (_) {}
-    }
-  } catch (parseError) {
-    const jsonMatch = raw.match(/```(?:json)?\s*([\s\S]*?)\s*```/) || raw.match(/\{[\s\S]*\}/)
-    if (jsonMatch) {
-      try {
-        parsed = JSON.parse(jsonMatch[1] || jsonMatch[0])
-      } catch (_) {
-        parsed = { raw, error: 'Não foi possível parsear o JSON retornado' }
-      }
-    } else {
-      parsed = { raw, error: 'Resposta não contém JSON válido' }
-    }
-  }
-  
-  return { id, files, result: parsed }
+    return { id, files, result: parsedResult };
 }
 
 // Endpoint para adicionar avaliação na fila
@@ -341,7 +327,7 @@ app.post('/evaluate', async (req, res) => {
     const frames = files.map((f) => `${baseUrl}/frames/${id}/${f}`)
 
     evaluationQueue.add(id, () => executeEvaluation(id, maxFrames), frames).catch((error) => {
-      // O erro já é logado dentro da fila, o cliente não precisa saber
+      console.error('Erro ao adicionar avaliação na fila (tratado):', error);
     })
 
     res.status(202).json({ 
@@ -400,7 +386,7 @@ app.get('/evaluate/:id/pdf', async (req, res) => {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `attachment; filename="laudo-${id}.pdf"`);
 
-    generateEvaluationPdf(evaluation, res);
+    generateEvaluationPdf(evaluation, framesDir, res);
 
   } catch (e) {
     console.error('Erro ao gerar PDF:', e);

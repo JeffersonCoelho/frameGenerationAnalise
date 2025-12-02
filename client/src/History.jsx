@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import PropTypes from 'prop-types';
 
 function History({ onSelect }) {
   const [history, setHistory] = useState([]);
@@ -24,6 +25,12 @@ function History({ onSelect }) {
 
     fetchHistory();
   }, []);
+
+  const handleKeyDown = (e, item) => {
+    if (e.key === 'Enter' || e.key === ' ') {
+      onSelect(item);
+    }
+  };
 
   if (loading) {
     return <div className="text-center p-4">Carregando histórico...</div>;
@@ -55,10 +62,11 @@ function History({ onSelect }) {
       <h2 className="text-xl font-semibold mb-4">Histórico de Avaliações</h2>
       <ul className="space-y-3">
         {history.map((evalItem) => (
-          <li
+          <button
             key={evalItem.id}
             onClick={() => onSelect(evalItem)}
-            className="p-3 rounded-lg border hover:bg-gray-50 cursor-pointer transition-colors"
+            onKeyDown={(e) => handleKeyDown(e, evalItem)}
+            className="p-3 rounded-lg border hover:bg-gray-50 cursor-pointer transition-colors w-full text-left"
           >
             <div className="flex justify-between items-center">
               <div className="flex-1 min-w-0">
@@ -73,11 +81,15 @@ function History({ onSelect }) {
                  </span>
               </div>
             </div>
-          </li>
+          </button>
         ))}
       </ul>
     </div>
   );
 }
+
+History.propTypes = {
+  onSelect: PropTypes.func.isRequired,
+};
 
 export default History;

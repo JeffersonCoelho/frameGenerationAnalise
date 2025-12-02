@@ -1,6 +1,20 @@
 import React, { useState, useEffect, useRef } from 'react';
 import History from './History.jsx';
 
+// Helper function to determine CSS classes based on legal status
+const getLegalStatusClass = (status) => {
+  switch (status) {
+    case 'aprovado':
+      return 'bg-green-50 border-green-500';
+    case 'condicionado':
+      return 'bg-yellow-50 border-yellow-500';
+    case 'reprovado':
+      return 'bg-red-50 border-red-500';
+    default:
+      return 'bg-gray-50 border-gray-500';
+  }
+};
+
 function App() {
   const [file, setFile] = useState(null);
   const [intervalSec, setIntervalSec] = useState(1);
@@ -14,14 +28,54 @@ function App() {
   const pollIntervalRef = useRef(null);
   const timeoutRef = useRef(null);
 
+  const cleanupPolling = () => {
+    if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
+    if (timeoutRef.current) clearTimeout(timeoutRef.current);
+  };
+
   useEffect(() => {
-    return () => {
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-    };
+    return cleanupPolling;
   }, []);
 
+  const pollEvaluationStatus = (id) => {
+    cleanupPolling();
+
+    pollIntervalRef.current = setInterval(async () => {
+      try {
+        const statusRes = await fetch(`http://localhost:5000/evaluate/${id}`);
+        if (!statusRes.ok) {
+          cleanupPolling();
+          throw new Error('Falha ao verificar status da avaliação');
+        }
+
+        const statusData = await statusRes.json();
+        setPollingStatus(statusData.status);
+
+        if (statusData.status === 'completed') {
+          cleanupPolling();
+          setEvaluation(statusData);
+          setEvaluating(false);
+        } else if (statusData.status === 'failed') {
+          cleanupPolling();
+          setError(statusData.error || 'Falha ao avaliar imagens');
+          setEvaluating(false);
+        }
+      } catch (err) {
+        cleanupPolling();
+        setError(err.message);
+        setEvaluating(false);
+      }
+    }, 3000);
+
+    timeoutRef.current = setTimeout(() => {
+      cleanupPolling();
+      setError('Timeout: A avaliação está demorando muito. Tente novamente mais tarde.');
+      setEvaluating(false);
+    }, 5 * 60 * 1000);
+  };
+
   const handleSelectHistory = (historyItem) => {
+    cleanupPolling();
     if (historyItem.status === 'completed') {
       setEvaluation(historyItem);
       setImages(historyItem.frames || []);
@@ -90,45 +144,7 @@ function App() {
         throw new Error(errorData.error || `Erro ${res.status}: Falha ao adicionar avaliação na fila`);
       }
 
-      if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-      if (timeoutRef.current) clearTimeout(timeoutRef.current);
-
-      pollIntervalRef.current = setInterval(async () => {
-        try {
-          const statusRes = await fetch(`http://localhost:5000/evaluate/${jobId}`);
-          if (!statusRes.ok) {
-            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-            if (timeoutRef.current) clearTimeout(timeoutRef.current);
-            throw new Error('Falha ao verificar status da avaliação');
-          }
-
-          const statusData = await statusRes.json();
-          setPollingStatus(statusData.status);
-
-          if (statusData.status === 'completed') {
-            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-            if (timeoutRef.current) clearTimeout(timeoutRef.current);
-            setEvaluation(statusData);
-            setEvaluating(false);
-          } else if (statusData.status === 'failed') {
-            if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-            if (timeoutRef.current) clearTimeout(timeoutRef.current);
-            setError(statusData.error || 'Falha ao avaliar imagens');
-            setEvaluating(false);
-          }
-        } catch (err) {
-          if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-          if (timeoutRef.current) clearTimeout(timeoutRef.current);
-          setError(err.message);
-          setEvaluating(false);
-        }
-      }, 3000);
-
-      timeoutRef.current = setTimeout(() => {
-        if (pollIntervalRef.current) clearInterval(pollIntervalRef.current);
-        setError('Timeout: A avaliação está demorando muito. Tente novamente mais tarde.');
-        setEvaluating(false);
-      }, 5 * 60 * 1000);
+      pollEvaluationStatus(jobId);
 
     } catch (err) {
       setError(err.message);
@@ -154,8 +170,9 @@ function App() {
         <h1 className="text-2xl font-semibold mb-4">snapAuto</h1>
         <form onSubmit={handleSubmit} className="space-y-4 bg-white p-4 rounded shadow">
           <div>
-            <label className="block text-sm font-medium mb-1">Vídeo</label>
+            <label htmlFor="video-upload" className="block text-sm font-medium mb-1">Vídeo</label>
             <input
+              id="video-upload"
               type="file"
               accept="video/*"
               onChange={(e) => setFile(e.target.files?.[0] || null)}
@@ -163,8 +180,9 @@ function App() {
             />
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">Intervalo (segundos)</label>
+            <label htmlFor="interval-input" className="block text-sm font-medium mb-1">Intervalo (segundos)</label>
             <input
+              id="interval-input"
               type="number"
               min="1"
               value={intervalSec}
@@ -199,8 +217,8 @@ function App() {
             <div>
               <h2 className="text-lg font-semibold mb-4">Frames Extraídos</h2>
               <div className="grid grid-cols-2 gap-4">
-                {images.map((src, i) => (
-                  <img key={i} src={src} alt={`frame-${i}`} className="w-full h-auto rounded border" />
+                {images.map((src) => (
+                  <img key={src} src={src} alt={`frame-${src}`} className="w-full h-auto rounded border" />
                 ))}
               </div>
             </div>
@@ -228,11 +246,7 @@ function App() {
                         <p><strong>ID da Avaliação:</strong> {evaluationId}</p>
                       </div>
                       {result.legal_status && (
-                        <div className={`mb-4 p-4 rounded-lg border-2 ${
-                          result.legal_status === 'aprovado' ? 'bg-green-50 border-green-500' :
-                          result.legal_status === 'condicionado' ? 'bg-yellow-50 border-yellow-500' :
-                          'bg-red-50 border-red-500'
-                        }`}>
+                        <div className={`mb-4 p-4 rounded-lg border-2 ${getLegalStatusClass(result.legal_status)}`}>
                           <div className="flex items-center justify-between mb-2">
                             <span className="font-bold text-lg">
                               Status Legal: {result.legal_status.toUpperCase()}
@@ -297,7 +311,7 @@ function App() {
                           <h3 className="font-semibold mb-2 text-red-700">Danos Detectados</h3>
                           <ul className="list-disc list-inside space-y-1 text-sm">
                             {result.damages_detected.map((damage, i) => (
-                              <li key={i} className="text-red-800">{damage}</li>
+                              <li key={`${damage}-${i}`} className="text-red-800">{damage}</li>
                             ))}
                           </ul>
                         </div>
@@ -307,7 +321,7 @@ function App() {
                           <h3 className="font-semibold mb-2 text-blue-700">Recomendações</h3>
                           <ul className="list-disc list-inside space-y-1 text-sm">
                             {result.recommendations.map((rec, i) => (
-                              <li key={i} className="text-blue-800">{rec}</li>
+                              <li key={`${rec}-${i}`} className="text-blue-800">{rec}</li>
                             ))}
                           </ul>
                         </div>
@@ -317,7 +331,7 @@ function App() {
                           <h3 className="font-semibold mb-2">Frames Utilizados na Análise</h3>
                           <ul className="space-y-2 text-sm">
                             {result.best_frames.map((frame, i) => (
-                              <li key={i} className="bg-white p-2 rounded border">
+                              <li key={`${frame.reason}-${i}`} className="bg-white p-2 rounded border">
                                 <span className="font-medium text-gray-700">{frame.filename || `Frame ${i + 1}`}:</span>
                                 <span className="ml-2 text-gray-600">{frame.reason}</span>
                               </li>

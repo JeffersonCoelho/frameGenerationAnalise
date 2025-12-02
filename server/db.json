@@ -19,6 +19,55 @@
       "status": "failed",
       "createdAt": "2025-12-01T14:30:44.101Z",
       "error": "429 You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors."
+    },
+    {
+      "id": "f0b1153d-88f6-4792-93f6-6460f3ae2b0a",
+      "frames": [
+        "http://localhost:5000/frames/f0b1153d-88f6-4792-93f6-6460f3ae2b0a/frame-0001.jpg",
+        "http://localhost:5000/frames/f0b1153d-88f6-4792-93f6-6460f3ae2b0a/frame-0002.jpg"
+      ],
+      "status": "completed",
+      "createdAt": "2025-12-02T13:08:42.662Z",
+      "result": {
+        "overall_score": 75,
+        "conservation_status": "bom",
+        "bodywork_score": 80,
+        "paint_score": 70,
+        "glass_lights_score": 85,
+        "tires_wheels_score": 75,
+        "interior_score": null,
+        "damages_detected": [
+          "pequenos arranhões na carroceria",
+          "desgaste nos pneus"
+        ],
+        "legal_status": "aprovado",
+        "legal_status_reason": "Veículo em bom estado, sem danos significativos que comprometam segurança ou legalidade",
+        "recommendations": [
+          "Realizar manutenção nos pneus",
+          "Verificar e corrigir pequenos arranhões na carroceria"
+        ],
+        "best_frames": [
+          {
+            "filename": "image1.jpg",
+            "reason": "Visibilidade da carroceria e pneus"
+          },
+          {
+            "filename": "image2.jpg",
+            "reason": "Visibilidade da parte traseira e faróis"
+          }
+        ]
+      },
+      "completedAt": "2025-12-02T13:08:50.106Z"
+    },
+    {
+      "id": "2c0128eb-a362-416f-820f-2759c177df10",
+      "frames": [
+        "http://localhost:5000/frames/2c0128eb-a362-416f-820f-2759c177df10/frame-0001.jpg",
+        "http://localhost:5000/frames/2c0128eb-a362-416f-820f-2759c177df10/frame-0002.jpg"
+      ],
+      "status": "failed",
+      "createdAt": "2025-12-02T13:18:07.714Z",
+      "error": "429 You exceeded your current quota, please check your plan and billing details. For more information on this error, read the docs: https://platform.openai.com/docs/guides/error-codes/api-errors."
     }
   ]
 }
